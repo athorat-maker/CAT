@@ -9,25 +9,32 @@ pipeline {
 
     stages {
 
-        // Merge Request Pipeline
-        stage('Checkstyle') {
-            when {
-                changeRequest()
+        stage('Debug') {
+            steps {
+                echo "BRANCH_NAME=${env.BRANCH_NAME}"
+                echo "GIT_COMMIT=${env.GIT_COMMIT}"
             }
+        }
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Checkstyle') {
             steps {
                 sh './gradlew checkstyleMain checkstyleTest'
             }
             post {
                 always {
-                    archiveArtifacts artifacts: 'build/reports/checkstyle/**/*.html', allowEmptyArchive: true
+                    archiveArtifacts artifacts: 'build/reports/checkstyle/**/*.html',
+                                     allowEmptyArchive: true
                 }
             }
         }
 
         stage('Test') {
-            when {
-                changeRequest()
-            }
             steps {
                 sh './gradlew test'
             }
@@ -39,30 +46,35 @@ pipeline {
         }
 
         stage('Build') {
-            when {
-                changeRequest()
-            }
             steps {
                 sh './gradlew build -x test'
             }
         }
 
-        stage('Build Docker Image (MR)') {
-            when {
-                changeRequest()
-            }
+        stage('Build Docker Image') {
             steps {
-                sh """
-                    docker build \
-                    -t ${MR_REPO}:${SHORT_COMMIT} .
-                """
+                script {
+
+                    if (env.BRANCH_NAME == 'main') {
+
+                        sh """
+                        docker build \
+                          -t ${MAIN_REPO}:${SHORT_COMMIT} .
+                        """
+
+                    } else {
+
+                        sh """
+                        docker build \
+                          -t ${MR_REPO}:${SHORT_COMMIT} .
+                        """
+
+                    }
+                }
             }
         }
 
-        stage('Push Docker Image (MR)') {
-            when {
-                changeRequest()
-            }
+        stage('Push Docker Image') {
             steps {
                 withCredentials([
                     usernamePassword(
@@ -71,47 +83,43 @@ pipeline {
                         passwordVariable: 'DOCKER_PASS'
                     )
                 ]) {
-                    sh """
-                        echo \$DOCKER_PASS | docker login -u \$DOCKER_USER --password-stdin
-                        docker push ${MR_REPO}:${SHORT_COMMIT}
-                    """
+
+                    script {
+
+                        sh '''
+                        echo $DOCKER_PASS | docker login -u $DOCKER_USER --password-stdin
+                        '''
+
+                        if (env.BRANCH_NAME == 'main') {
+
+                            sh """
+                            docker push ${MAIN_REPO}:${SHORT_COMMIT}
+                            """
+
+                        } else {
+
+                            sh """
+                            docker push ${MR_REPO}:${SHORT_COMMIT}
+                            """
+
+                        }
+                    }
                 }
             }
         }
+    }
 
-        // Main Branch Pipeline
-        stage('Build Docker Image (Main)') {
-            when {
-                branch 'main'
-            }
-            steps {
-                sh './gradlew build -x test'
-
-                sh """
-                    docker build \
-                    -t ${MAIN_REPO}:${SHORT_COMMIT} .
-                """
-            }
+    post {
+        success {
+            echo 'Pipeline completed successfully'
         }
 
-        stage('Push Docker Image (Main)') {
-            when {
-                branch 'main'
-            }
-            steps {
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: 'dockerhub-creds',
-                        usernameVariable: 'DOCKER_USER',
-                        passwordVariable: 'DOCKER_PASS'
-                    )
-                ]) {
-                    sh """
-                        echo \$DOCKER_PASS | docker login -u \$DOCKER_USER --password-stdin
-                        docker push ${MAIN_REPO}:${SHORT_COMMIT}
-                    """
-                }
-            }
+        failure {
+            echo 'Pipeline failed'
+        }
+
+        always {
+            cleanWs()
         }
     }
 }
